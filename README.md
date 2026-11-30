@@ -89,10 +89,10 @@ Wrangler prints your worker URL — something like `https://aryeo-mcp.<your-acco
 
 The approval-code step happens **once per Claude.ai client**. Subsequent requests use the per-client bearer issued during this flow, and the login renews itself:
 
-- An access token lasts **1 hour**. A client that supports the OAuth `refresh_token` grant replaces it at `/token` without asking for the code again.
+- An access token lasts **8 hours**. A client that supports the OAuth `refresh_token` grant replaces it at `/token` without asking for the code again.
 - A login lasts **90 days from last use** — each renewal restarts the clock. After 90 idle days, paste the approval code again.
 - Logins created before v2.3.0 cannot renew. Each needs **one new sign-in**, at the latest when its existing token expires.
-- Changing `MCP_APPROVAL_CODE` stops renewal. Access tokens already issued keep working until they expire: up to 1 hour, or up to 30 days for logins created before v2.3.0. To cut access sooner, see [Ending a login](https://github.com/doublebash/mcp-toolkit#ending-a-login).
+- Changing `MCP_APPROVAL_CODE` stops renewal. Access tokens already issued keep working until they expire: up to 8 hours, or up to 30 days for logins created before v2.3.0. To cut access sooner, see [Ending a login](https://github.com/doublebash/mcp-toolkit#ending-a-login).
 
 ## Local development
 
