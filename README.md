@@ -33,7 +33,7 @@ npm install
 
 ### 2. Create a KV namespace
 
-This stores per-client OAuth state (auth codes + hashed bearer tokens). Run:
+This stores per-client OAuth state (auth codes, hashed bearer and refresh tokens, and login records). Run:
 
 ```bash
 wrangler kv:namespace create OAUTH_KV
@@ -87,7 +87,12 @@ Wrangler prints your worker URL — something like `https://aryeo-mcp.<your-acco
 4. Paste your `MCP_APPROVAL_CODE` and confirm
 5. You're connected — Claude now has the 15 Aryeo tools available
 
-The approval-code step happens **once per Claude.ai client**. Subsequent requests use the per-client bearer issued during this flow.
+The approval-code step happens **once per Claude.ai client**. Subsequent requests use the per-client bearer issued during this flow, and the login renews itself:
+
+- An access token lasts **1 hour**. A client that supports the OAuth `refresh_token` grant replaces it at `/token` without asking for the code again.
+- A login lasts **90 days from last use** — each renewal restarts the clock. After 90 idle days, paste the approval code again.
+- Logins created before v2.3.0 cannot renew. Each needs **one new sign-in**, at the latest when its existing token expires.
+- Changing `MCP_APPROVAL_CODE` stops renewal. Access tokens already issued keep working until they expire: up to 1 hour, or up to 30 days for logins created before v2.3.0. To cut access sooner, see [Ending a login](https://github.com/doublebash/mcp-toolkit#ending-a-login).
 
 ## Local development
 
@@ -104,7 +109,7 @@ npm run dev                       # wrangler dev — local at http://localhost:8
 - `GET /.well-known/oauth-protected-resource` — Resource metadata (public)
 - `GET /authorize` — Approval-code paste page (public)
 - `POST /approve` — Approval-code submission (rate-limited)
-- `POST /token` — OAuth token exchange (rate-limited)
+- `POST /token` — OAuth token exchange and renewal (rate-limited)
 - `POST /register` — Dynamic client registration per RFC 7591 (rate-limited)
 - `POST /mcp` — JSON-RPC tool dispatch (bearer-protected, rate-limited)
 

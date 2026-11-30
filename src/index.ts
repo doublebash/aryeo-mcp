@@ -38,6 +38,8 @@ const oauth = createOAuthServer<WorkerEnv>({
   approvalCodeSecret: (env) => env.MCP_APPROVAL_CODE,
   allowedRedirectHosts: ALLOWED_REDIRECT_HOSTS,
   allowedRedirectSchemes: ALLOWED_REDIRECT_SCHEMES,
+  // Logins renew themselves: 1-hour access tokens, 90 days from last use.
+  refreshTokens: {},
   rateLimiters: {
     approve: createRateLimit<WorkerEnv>({
       binding: (env) => env.RATE_LIMIT_APPROVE,
