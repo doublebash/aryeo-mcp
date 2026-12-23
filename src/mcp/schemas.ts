@@ -42,6 +42,54 @@ const productType = z.enum(PRODUCT_TYPES);
 
 const search = z.string().min(1).max(SEARCH_MAX_CHARS);
 
+const shootMinutes = z.number().int().min(APPOINTMENT_DURATION_MIN).max(APPOINTMENT_DURATION_MAX);
+const uuidList = z.array(aryeoUuid).min(1).max(50);
+
+const itemTitle = z.string().min(1).max(255);
+const itemText = z.string().min(1).max(5000);
+const quantity = z.number().int().min(1).max(100);
+const cents = z.number().int().min(0).max(10_000_000);
+// 0 is a real value on a line: an edit-only service that needs no visit.
+const lineMinutes = z.number().int().min(0).max(APPOINTMENT_DURATION_MAX);
+const notes = z.string().min(1).max(5000);
+
+const addressFields = {
+  street_number: z.string().min(1).max(50),
+  street_name: z.string().min(1).max(255),
+  unit_number: z.string().min(1).max(50).optional(),
+  suburb: z.string().min(1).max(255).optional(),
+  city: z.string().min(1).max(255),
+  region: z.string().min(1).max(255).optional(),
+  postal_code: z.string().min(1).max(20).optional(),
+  country: z.string().length(2).optional(),
+  latitude: z.number().min(-90).max(90).optional(),
+  longitude: z.number().min(-180).max(180).optional(),
+};
+
+const productItems = z
+  .array(z.object({ variant_id: aryeoUuid, quantity: quantity.optional().default(1) }))
+  .max(50)
+  .optional();
+const customItems = z
+  .array(
+    z.object({
+      title: itemTitle,
+      description: itemText.optional(),
+      unit_price_cents: cents,
+      quantity: quantity.optional().default(1),
+      duration_minutes: lineMinutes.optional(),
+    }),
+  )
+  .max(50)
+  .optional();
+
+const hasLines = (v: {
+  product_items?: unknown[] | undefined;
+  custom_items?: unknown[] | undefined;
+}): boolean =>
+  (v.product_items?.length ?? 0) + (v.custom_items?.length ?? 0) > 0;
+const LINES_REQUIRED = "Pass at least one of product_items or custom_items";
+
 export const toolSchemas = {
   list_listings: z.object({
     status: listingStatus.optional(),
@@ -116,12 +164,7 @@ export const toolSchemas = {
     start_date: isoDate,
     end_date: isoDate.optional(),
     order_id: aryeoUuid.optional(),
-    duration: z
-      .number()
-      .int()
-      .min(APPOINTMENT_DURATION_MIN)
-      .max(APPOINTMENT_DURATION_MAX)
-      .optional(),
+    duration: shootMinutes.optional(),
     interval: z.number().int().min(5).max(240).optional(),
     timezone: z.string().min(1).max(64).optional(),
   }),
@@ -129,18 +172,16 @@ export const toolSchemas = {
   create_appointment: z.object({
     order_id: aryeoUuid,
     start_at: isoDatetime,
-    duration: z
-      .number()
-      .int()
-      .min(APPOINTMENT_DURATION_MIN)
-      .max(APPOINTMENT_DURATION_MAX)
-      .optional(),
+    duration: shootMinutes.optional(),
+    item_ids: uuidList.optional(),
+    company_team_member_ids: uuidList.optional(),
     notify_customer: z.boolean().optional().default(true),
   }),
 
   reschedule_appointment: z.object({
     appointment_id: aryeoUuid,
     start_at: isoDatetime,
+    duration: shootMinutes.optional(),
     notify_customer: z.boolean().optional().default(true),
   }),
 
@@ -175,6 +216,79 @@ export const toolSchemas = {
     order_item_id: aryeoUuid,
     include: includeRelations,
   }),
+
+  create_address: z.object(addressFields),
+
+  create_order: z
+    .object({
+      customer_id: aryeoUuid,
+      address_id: aryeoUuid.optional(),
+      listing_id: aryeoUuid.optional(),
+      product_items: productItems,
+      custom_items: customItems,
+      internal_notes: notes.optional(),
+      notify: z.boolean().optional().default(false),
+      lock_download_for_payment: z.boolean().optional(),
+      allow_payments_before_fulfillment: z.boolean().optional(),
+    })
+    .refine(hasLines, LINES_REQUIRED),
+
+  add_order_item: z
+    .object({
+      order_id: aryeoUuid,
+      variant_id: aryeoUuid.optional(),
+      title: itemTitle.optional(),
+      subtitle: itemTitle.optional(),
+      description: itemText.optional(),
+      unit_price_cents: cents.optional(),
+      quantity: quantity.optional().default(1),
+      duration_minutes: lineMinutes.optional(),
+    })
+    .refine(
+      (v) => v.variant_id !== undefined || (v.title !== undefined && v.unit_price_cents !== undefined),
+      "Pass variant_id for a catalogue product, or title and unit_price_cents for a custom line",
+    ),
+
+  update_order_item: z
+    .object({
+      order_item_id: aryeoUuid,
+      variant_id: aryeoUuid.optional(),
+      title: itemTitle.optional(),
+      subtitle: itemTitle.optional(),
+      description: itemText.optional(),
+      unit_price_cents: cents.optional(),
+      quantity: quantity.optional(),
+      duration_minutes: lineMinutes.optional(),
+    })
+    .refine(
+      ({ order_item_id: _id, ...fields }) => Object.values(fields).some((f) => f !== undefined),
+      "Pass at least one field to change",
+    ),
+
+  delete_order_item: z.object({ order_item_id: aryeoUuid }),
+
+  book_shoot: z
+    .object({
+      customer_id: aryeoUuid,
+      address: z.object(addressFields).optional(),
+      address_id: aryeoUuid.optional(),
+      product_items: productItems,
+      custom_items: customItems,
+      start_at: isoDatetime,
+      duration: shootMinutes.optional(),
+      internal_notes: notes.optional(),
+      notify_customer: z.boolean().optional().default(false),
+      lock_download_for_payment: z.boolean().optional(),
+      company_team_member_ids: uuidList.optional(),
+      allow_duplicate: z.boolean().optional().default(false),
+      allow_conflict: z.boolean().optional().default(false),
+      dry_run: z.boolean().optional().default(false),
+    })
+    .refine(hasLines, LINES_REQUIRED)
+    .refine(
+      (v) => (v.address !== undefined) !== (v.address_id !== undefined),
+      "Pass exactly one of address or address_id",
+    ),
 } as const;
 
 export type ToolName = keyof typeof toolSchemas;

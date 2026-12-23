@@ -3,12 +3,14 @@ import { DEFAULT_SLOT_INTERVAL_MINUTES, DEFAULT_TIMEZONE } from "../constants.js
 import type { AryeoApiEnv } from "../env.js";
 import { deriveOrderDuration } from "../aryeo/duration.js";
 import {
+  bookAppointment,
   cancelAppointment,
-  createAppointment,
   getAvailableTimeslots,
   listAppointments,
   rescheduleAppointment,
 } from "../aryeo/appointments.js";
+import { createAddress } from "../aryeo/addresses.js";
+import { bookShoot } from "../aryeo/booking.js";
 import { createCustomer, getCustomer, listCustomers } from "../aryeo/customers.js";
 import { getListing, listListings } from "../aryeo/listings.js";
 import {
@@ -17,10 +19,23 @@ import {
   listOrderItems,
   listOrders,
 } from "../aryeo/orders.js";
+import {
+  addOrderItem,
+  createOrder,
+  deleteOrderItem,
+  updateOrderItem,
+} from "../aryeo/orderWrites.js";
 import { listProductCategories, listProducts } from "../aryeo/products.js";
 import type { ToolArgs, ToolName } from "./schemas.js";
 
 type Handler<N extends ToolName> = (env: AryeoApiEnv, args: ToolArgs<N>) => Promise<unknown>;
+
+type Defined<T> = { [K in keyof T]: Exclude<T[K], undefined> };
+
+/** Drop keys whose value is undefined, so optional fields are absent, not undefined. */
+function defined<T extends object>(args: T): Defined<T> {
+  return Object.fromEntries(Object.entries(args).filter(([, v]) => v !== undefined)) as Defined<T>;
+}
 
 /**
  * Resolve a slot length for get_available_timeslots: explicit value wins,
@@ -112,37 +127,9 @@ export const HANDLERS: { [N in ToolName]: Handler<N> } = {
     });
   },
 
-  create_appointment: async (env, args) => {
-    const derived =
-      args.duration === undefined ? await deriveOrderDuration(env, args.order_id) : undefined;
-    const duration = args.duration ?? derived!.duration;
+  create_appointment: (env, args) => bookAppointment(env, defined(args)),
 
-    const appointment = await createAppointment(env, {
-      order_id: args.order_id,
-      start_at: args.start_at,
-      duration,
-      notify_customer: args.notify_customer,
-    });
-
-    // Report the length actually booked and where it came from — silently
-    // booking a different span than the caller expected is exactly the failure
-    // mode this rewrite exists to prevent.
-    return {
-      appointment,
-      scheduling: {
-        duration_minutes: duration,
-        duration_source: derived ? "derived_from_order_products" : "explicit_caller_override",
-        ...(derived ? { product_breakdown: derived.breakdown } : {}),
-      },
-    };
-  },
-
-  reschedule_appointment: (env, args) =>
-    rescheduleAppointment(env, {
-      appointment_id: args.appointment_id,
-      start_at: args.start_at,
-      notify_customer: args.notify_customer,
-    }),
+  reschedule_appointment: (env, args) => rescheduleAppointment(env, defined(args)),
 
   cancel_appointment: (env, args) =>
     cancelAppointment(env, {
@@ -176,4 +163,29 @@ export const HANDLERS: { [N in ToolName]: Handler<N> } = {
 
   get_order_item: (env, { order_item_id, include }) =>
     getOrderItem(env, order_item_id, include),
+
+  create_address: (env, args) => createAddress(env, defined(args)),
+
+  create_order: async (env, args) => {
+    const order = await createOrder(env, defined(args));
+    const hasPlace = args.address_id !== undefined || args.listing_id !== undefined;
+    return {
+      order,
+      warnings: hasPlace
+        ? []
+        : [
+            "This order has no address, so create_appointment will refuse to book it until one " +
+              "is added in Aryeo.",
+          ],
+    };
+  },
+
+  add_order_item: (env, { order_id, ...fields }) => addOrderItem(env, order_id, defined(fields)),
+
+  update_order_item: (env, { order_item_id, ...fields }) =>
+    updateOrderItem(env, order_item_id, defined(fields)),
+
+  delete_order_item: (env, { order_item_id }) => deleteOrderItem(env, order_item_id),
+
+  book_shoot: (env, args) => bookShoot(env, defined(args)),
 };

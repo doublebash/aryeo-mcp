@@ -577,206 +577,78 @@ describe("error surfacing — Aryeo puts validation detail under `data`", () => 
     // internal message, so asserting there would pass even unfixed.
     await expectUserMessage(listCustomers(ENV, {}), /The end at field is required/);
   });
+
+  it("still surfaces them when the error body is longer than the toolkit's 1024 default", async () => {
+    stubFetch(
+      [["/customers", { data: { padding: ["x".repeat(2000)], end_at: ["End is required."] } }]],
+      422,
+    );
+    await expectUserMessage(listCustomers(ENV, {}), /End is required/);
+  });
 });
 
 describe("deriveOrderDuration — the product timings actually reaching the calendar", () => {
   const ORDER_ID = "019de176-1c40-7347-b815-eb92c249b9f6";
+  const withItems = (items: unknown[], appointments: unknown[] = []) =>
+    stubFetch([["/orders/", { data: { items, appointments } }]]);
+  const product = (title: string, duration: number, quantity = 1, extra = {}) => ({
+    id: title,
+    title,
+    duration,
+    quantity,
+    purchasable_type: "PRODUCT_VARIANT",
+    ...extra,
+  });
+  const custom = (title: string, duration = 0) => ({
+    ...product(title, duration),
+    purchasable_type: "CUSTOM",
+  });
 
-  it("sums variant durations across items, multiplied by quantity", async () => {
-    stubFetch([
-      [
-        "/orders/",
-        {
-          data: {
-            items: [
-              { title: "Small Essentials Listing Package", quantity: 1, unit_price_amount: 38900 },
-              { title: "Dusk Photography Add-On", quantity: 2, unit_price_amount: 15500 },
-            ],
-          },
-        },
-      ],
-      [
-        "/products",
-        {
-          data: [
-            {
-              title: "Small Essentials Listing Package",
-              variants: [{ duration: 75, price_amount: 38900 }],
-            },
-            {
-              title: "Dusk Photography Add-On",
-              variants: [{ duration: 30, price_amount: 15500 }],
-            },
-          ],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
-
+  it("sums line durations, multiplied by quantity, without fetching the catalogue", async () => {
+    withItems([product("Small Essentials", 75), product("Dusk Add-On", 30, 2)]);
     const result = await deriveOrderDuration(ENV, ORDER_ID);
-    expect(result.duration).toBe(135); // 75 + (30 x 2)
+    expect(result.duration).toBe(135);
     expect(result.breakdown).toHaveLength(2);
+    expect(captured).toHaveLength(1);
   });
 
   it("ignores canceled line items", async () => {
-    stubFetch([
-      [
-        "/orders/",
-        {
-          data: {
-            items: [
-              { title: "Small Essentials Listing Package", quantity: 1, unit_price_amount: 38900 },
-              {
-                title: "Large Property Video",
-                quantity: 1,
-                unit_price_amount: 41900,
-                is_canceled: true,
-              },
-            ],
-          },
-        },
-      ],
-      [
-        "/products",
-        {
-          data: [
-            {
-              title: "Small Essentials Listing Package",
-              variants: [{ duration: 75, price_amount: 38900 }],
-            },
-            { title: "Large Property Video", variants: [{ duration: 60, price_amount: 41900 }] },
-          ],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
-
+    withItems([product("Small Essentials", 75), product("Video", 60, 1, { is_canceled: true })]);
     expect((await deriveOrderDuration(ENV, ORDER_ID)).duration).toBe(75);
   });
 
-  it("NEVER matches on price alone — an equal price is a coincidence, not a match", async () => {
-    // Regression guard for a real defect found on 2026-07-27. Order #1067
-    // "Kitchen Photogaphy" ($250) price-matched the product "Small Apartment
-    // Video" ($250, 45 min) — an unrelated service — and would have booked a
-    // 45-minute slot on the strength of two numbers being equal.
-    stubFetch([
-      [
-        "/orders/",
-        { data: { items: [{ title: "Kitchen Photogaphy", quantity: 1, unit_price_amount: 25000 }] } },
-      ],
-      [
-        "/products",
-        {
-          data: [{ title: "Small Apartment Video", variants: [{ duration: 45, price_amount: 25000 }] }],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
-
-    await expectUserMessage(deriveOrderDuration(ENV, ORDER_ID), /do not match any product title/);
-  });
-
-  it("matches titles case-insensitively", async () => {
-    stubFetch([
-      [
-        "/orders/",
-        {
-          data: {
-            items: [
-              { title: "small essentials listing package", quantity: 1, unit_price_amount: 38900 },
-            ],
-          },
-        },
-      ],
-      [
-        "/products",
-        {
-          data: [
-            {
-              title: "Small Essentials Listing Package",
-              variants: [{ duration: 75, price_amount: 38900 }],
-            },
-          ],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
-
+  it("uses the time on a custom line, which title matching could never see", async () => {
+    withItems([custom("Aerial shoot", 75)]);
     expect((await deriveOrderDuration(ENV, ORDER_ID)).duration).toBe(75);
   });
 
-  it("FAILS rather than under-counting when an item cannot be matched", async () => {
-    stubFetch([
-      [
-        "/orders/",
-        {
-          data: {
-            items: [
-              { title: "Small Essentials Listing Package", quantity: 1, unit_price_amount: 38900 },
-              { title: "Mystery Service", quantity: 1, unit_price_amount: 999 },
-            ],
-          },
-        },
-      ],
-      [
-        "/products",
-        {
-          data: [
-            {
-              title: "Small Essentials Listing Package",
-              variants: [{ duration: 75, price_amount: 38900 }],
-            },
-          ],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
-
-    // Silently booking 75 minutes here would leave a real shoot short.
-    await expect(deriveOrderDuration(ENV, ORDER_ID)).rejects.toThrow(/Mystery Service/);
+  it("an untimed extra no longer blocks a timed package, but is reported", async () => {
+    withItems([product("Small Premium", 120), custom("Virtual Twilight Bonus")]);
+    const result = await deriveOrderDuration(ENV, ORDER_ID);
+    expect(result.duration).toBe(120);
+    expect(result.untimed).toEqual(["Virtual Twilight Bonus"]);
   });
 
-  it("names the offending free-text titles so the caller can act on the failure", async () => {
-    // Hand-typed admin orders look like this — 26 of 27 live orders do.
-    stubFetch([
-      [
-        "/orders/",
-        { data: { items: [{ title: "Photos + Short Video", quantity: 1, unit_price_amount: 27900 }] } },
-      ],
-      [
-        "/products",
-        {
-          data: [
-            {
-              title: "Small Essentials Listing Package",
-              variants: [{ duration: 75, price_amount: 38900 }],
-            },
-          ],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
-
-    await expectUserMessage(deriveOrderDuration(ENV, ORDER_ID), /"Photos \+ Short Video"/);
+  it("refuses, naming the line, when nothing on the order has a time", async () => {
+    withItems([custom("Drone Shoot")]);
+    await expectUserMessage(deriveOrderDuration(ENV, ORDER_ID), /"Drone Shoot".*explicit/);
   });
 
-  it("fails clearly when every product on the order is a 0-minute edit-only service", async () => {
-    stubFetch([
-      [
-        "/orders/",
-        { data: { items: [{ title: "Virtual Staging - Per Room", quantity: 3, unit_price_amount: 4500 }] } },
-      ],
-      [
-        "/products",
-        {
-          data: [
-            { title: "Virtual Staging - Per Room", variants: [{ duration: 0, price_amount: 4500 }] },
-          ],
-          meta: { last_page: 1 },
-        },
-      ],
-    ]);
+  it("refuses when a product line comes back with no duration at all", async () => {
+    withItems([product("Small Essentials", 75), { title: "Video", quantity: 1 }]);
+    await expectUserMessage(deriveOrderDuration(ENV, ORDER_ID), /no duration for "Video"/);
+  });
 
-    await expect(deriveOrderDuration(ENV, ORDER_ID)).rejects.toThrow(/0 minutes/);
+  it("refuses an order with no lines", async () => {
+    withItems([]);
+    await expectUserMessage(deriveOrderDuration(ENV, ORDER_ID), /no line items/);
+  });
+
+  it("counts only lines not already on a scheduled appointment", async () => {
+    withItems(
+      [product("Photos", 60), product("Video", 45)],
+      [{ status: "SCHEDULED", items: [{ id: "Photos" }] }],
+    );
+    expect((await deriveOrderDuration(ENV, ORDER_ID)).duration).toBe(45);
   });
 });

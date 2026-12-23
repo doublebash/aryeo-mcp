@@ -34,6 +34,9 @@ export async function aryeoFetch<T = unknown>(
     upstreamName: "Aryeo",
     baseUrl: ARYEO_BASE_URL,
     buildHeaders: async () => apiTokenHeader(env.ARYEO_API_KEY),
+    // The toolkit keeps 1024 characters of an error body by default. A longer
+    // one is cut mid-JSON, fails to parse below, and the reason is lost.
+    maxInternalBodyChars: 16_384,
   });
 
   try {

@@ -3,7 +3,18 @@ import type { AryeoApiEnv } from "../env.js";
 import type { AppointmentStatus } from "../constants.js";
 import { APPOINTMENT_SCAN_LIMIT, DEFAULT_TIMEZONE, MAX_TIMESLOT_DAYS } from "../constants.js";
 import { aryeoFetch, listWithClientFilter } from "./client.js";
+import {
+  activeItems,
+  fetchOrderForShoot,
+  requireDuration,
+  scheduledAppointments,
+  sumItemDurations,
+  unbookedItems,
+  untimedWarning,
+} from "./duration.js";
+import { refuse } from "./errors.js";
 import { buildPath } from "./path.js";
+import { resolveTeam } from "./team.js";
 
 // VERIFIED 2026-05-18: Aryeo's GET /appointments silently ignores every
 // date-filter variant we tested (start_date, end_date, start_at_gte,
@@ -388,11 +399,19 @@ function enumerateDates(startDate: string, endDate: string): string[] {
 // The tool previously sent `duration` and omitted `end_at`, so EVERY booking
 // attempt failed — and the client's error handling hid the reason behind the
 // toolkit's generic "unprocessable entity" summary.
+//
+// NOTIFICATIONS, corrected 2026-12-23 against Aryeo's published docs: this
+// endpoint documents `notifyCustomer` / `notifyCompany` / `notify`, while
+// reschedule and cancel document only `notify`. We used to send
+// `notify_customer`, which appears in none of them, and Aryeo ignores unknown
+// fields rather than rejecting them.
 export interface CreateAppointmentInput {
   order_id: string;
   start_at: string;
   duration: number;
   notify_customer: boolean;
+  item_ids?: string[];
+  company_team_member_ids?: string[];
 }
 
 export async function createAppointment(
@@ -406,9 +425,95 @@ export async function createAppointment(
       order_id: input.order_id,
       start_at: input.start_at,
       end_at: addMinutes(input.start_at, input.duration),
-      notify_customer: input.notify_customer,
+      notifyCustomer: input.notify_customer,
+      // `notify` covers customer and team together, so it is only ever sent to
+      // switch both off.
+      ...(input.notify_customer ? {} : { notify: false }),
+      ...(input.item_ids?.length ? { item_ids: input.item_ids } : {}),
+      ...(input.company_team_member_ids?.length
+        ? { company_team_member_ids: input.company_team_member_ids }
+        : {}),
     },
   });
+}
+
+export interface BookAppointmentInput {
+  order_id: string;
+  start_at: string;
+  duration?: number;
+  notify_customer: boolean;
+  item_ids?: string[];
+  company_team_member_ids?: string[];
+}
+
+export interface BookAppointmentResult {
+  appointment: unknown;
+  scheduling: Record<string, unknown>;
+  warnings: string[];
+}
+
+/** Book against an order: length, services and photographer are resolved here. */
+export async function bookAppointment(
+  env: AryeoApiEnv,
+  input: BookAppointmentInput,
+): Promise<BookAppointmentResult> {
+  const order = await fetchOrderForShoot(env, input.order_id);
+  if (!order.address) {
+    throw refuse(
+      "This order has no address, and Aryeo will not book an appointment without one. " +
+        "Add the address to the order in Aryeo, or create the order with an address_id.",
+    );
+  }
+
+  const all = activeItems(order.items);
+  const existing = scheduledAppointments(order);
+  let items = unbookedItems(order);
+
+  if (input.item_ids !== undefined) {
+    const wanted = new Set(input.item_ids);
+    items = all.filter((item) => item.id !== undefined && wanted.has(item.id));
+    if (items.length !== wanted.size) {
+      throw refuse("One or more item_ids are not active lines on this order. See list_order_items.");
+    }
+  } else if (all.length > 0 && items.length === 0) {
+    throw refuse(
+      "Every service on this order is already on a scheduled appointment. To move it, use " +
+        "reschedule_appointment. For a return visit, pass the item_ids it should cover.",
+    );
+  }
+
+  const derived =
+    input.duration === undefined ? requireDuration(sumItemDurations(items)) : undefined;
+  const duration = input.duration ?? derived!.duration;
+  const team = await resolveTeam(env, input.company_team_member_ids);
+
+  const warnings = [
+    derived ? untimedWarning(derived.untimed) : undefined,
+    team.warning,
+    existing.length > 0
+      ? `This order already had ${existing.length} scheduled appointment(s): ` +
+        `${existing.map((a) => a.start_at ?? "no time").join(", ")} (UTC). Check this is not a double booking.`
+      : undefined,
+  ].filter((w): w is string => w !== undefined);
+
+  const appointment = await createAppointment(env, {
+    order_id: input.order_id,
+    start_at: input.start_at,
+    duration,
+    notify_customer: input.notify_customer,
+    item_ids: items.flatMap((i) => (i.id && i.is_serviceable !== false ? [i.id] : [])),
+    company_team_member_ids: team.ids,
+  });
+
+  return {
+    appointment,
+    scheduling: {
+      duration_minutes: duration,
+      duration_source: derived ? "derived_from_order_products" : "explicit_caller_override",
+      ...(derived ? { product_breakdown: derived.breakdown } : {}),
+    },
+    warnings,
+  };
 }
 
 /**
@@ -446,23 +551,46 @@ export function addMinutes(isoTimestamp: string, minutes: number): string {
 export interface RescheduleAppointmentInput {
   appointment_id: string;
   start_at: string;
+  duration?: number;
   notify_customer: boolean;
 }
 
+// Aryeo requires `end_at` as well as `start_at` here. We used to send only the
+// start, so the current length is read first and carried over.
 export async function rescheduleAppointment(
   env: AryeoApiEnv,
   input: RescheduleAppointmentInput,
 ): Promise<unknown> {
+  const ids = { appointmentId: input.appointment_id };
+  const duration = input.duration ?? (await currentDuration(env, ids));
   return aryeoFetch(env, {
     method: "PUT",
-    path: buildPath("/appointments/{appointmentId}/reschedule", {
-      appointmentId: input.appointment_id,
-    }),
+    path: buildPath("/appointments/{appointmentId}/reschedule", ids),
     body: {
       start_at: input.start_at,
-      notify_customer: input.notify_customer,
+      end_at: addMinutes(input.start_at, duration),
+      notify: input.notify_customer,
     },
   });
+}
+
+async function currentDuration(
+  env: AryeoApiEnv,
+  ids: { appointmentId: string },
+): Promise<number> {
+  const response = await aryeoFetch<{
+    data?: { start_at?: string | null; end_at?: string | null };
+  }>(env, { method: "GET", path: buildPath("/appointments/{appointmentId}", ids) });
+  const minutes =
+    (Date.parse(response?.data?.end_at ?? "") - Date.parse(response?.data?.start_at ?? "")) / 60_000;
+  // `!(x > 0)` also catches NaN from a missing start or end.
+  if (!(minutes > 0)) {
+    throw refuse(
+      "This appointment has no usable length to carry over. Confirm the shoot length with the " +
+        "user and pass an explicit `duration`.",
+    );
+  }
+  return minutes;
 }
 
 export interface CancelAppointmentInput {
@@ -481,7 +609,7 @@ export async function cancelAppointment(
       appointmentId: input.appointment_id,
     }),
     body: {
-      notify_customer: input.notify_customer,
+      notify: input.notify_customer,
       ...(input.reason !== undefined ? { reason: input.reason } : {}),
     },
   });

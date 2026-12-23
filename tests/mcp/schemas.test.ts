@@ -19,12 +19,18 @@ const expectedTools: ToolName[] = [
   "list_product_categories",
   "list_order_items",
   "get_order_item",
+  "create_address",
+  "create_order",
+  "add_order_item",
+  "update_order_item",
+  "delete_order_item",
+  "book_shoot",
 ];
 
 const VALID_UUID = "019de176-1c40-7347-b815-eb92c249b9f6";
 
 describe("tool catalogue", () => {
-  it("declares the expected 16 tools", () => {
+  it("declares the expected 22 tools", () => {
     expect(toolDefinitions.length).toBe(expectedTools.length);
     const names = toolDefinitions.map((t) => t.name);
     for (const name of expectedTools) {
@@ -237,5 +243,53 @@ describe("argument validation — includes", () => {
       include: Array.from({ length: 11 }, (_, i) => `relation_${i}`),
     });
     expect(result.success).toBe(false);
+  });
+});
+
+describe("argument validation — booking and orders", () => {
+  const line = { product_items: [{ variant_id: VALID_UUID }] };
+  const base = { customer_id: VALID_UUID, start_at: "2027-02-01T10:00:00+13:00", ...line };
+  const address = { street_number: "1", street_name: "Test Rd", city: "Auckland" };
+
+  it("never emails the customer or skips a check unless asked", () => {
+    const parsed = toolSchemas.book_shoot.parse({ ...base, address });
+    expect(parsed).toMatchObject({
+      notify_customer: false,
+      allow_duplicate: false,
+      allow_conflict: false,
+      dry_run: false,
+    });
+    expect(parsed.product_items).toEqual([{ variant_id: VALID_UUID, quantity: 1 }]);
+    expect(toolSchemas.create_order.parse({ customer_id: VALID_UUID, ...line }).notify).toBe(false);
+  });
+
+  it("wants exactly one of address and address_id", () => {
+    expect(toolSchemas.book_shoot.safeParse(base).success).toBe(false);
+    expect(
+      toolSchemas.book_shoot.safeParse({ ...base, address, address_id: VALID_UUID }).success,
+    ).toBe(false);
+    expect(toolSchemas.book_shoot.safeParse({ ...base, address_id: VALID_UUID }).success).toBe(true);
+  });
+
+  it("wants at least one line", () => {
+    expect(
+      toolSchemas.create_order.safeParse({ customer_id: VALID_UUID, product_items: [] }).success,
+    ).toBe(false);
+  });
+
+  it("rejects dollar decimals where cents are expected", () => {
+    expect(
+      toolSchemas.update_order_item.safeParse({ order_item_id: VALID_UUID, unit_price_cents: 6.59 })
+        .success,
+    ).toBe(false);
+  });
+
+  it("rejects an item update with nothing to change, and a custom line with no price", () => {
+    expect(toolSchemas.update_order_item.safeParse({ order_item_id: VALID_UUID }).success).toBe(
+      false,
+    );
+    expect(
+      toolSchemas.add_order_item.safeParse({ order_id: VALID_UUID, title: "Drone" }).success,
+    ).toBe(false);
   });
 });

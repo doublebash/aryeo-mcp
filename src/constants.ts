@@ -1,5 +1,5 @@
 export const SERVER_NAME = "aryeo-mcp";
-export const SERVER_VERSION = "2.3.0";
+export const SERVER_VERSION = "2.4.0";
 
 export const ARYEO_BASE_URL = "https://api.aryeo.com/v1";
 
@@ -88,6 +88,7 @@ export const DEFAULT_SLOT_INTERVAL_MINUTES = 15;
 // another region should change this — it is only a fallback when the caller
 // does not pass an explicit IANA timezone.
 export const DEFAULT_TIMEZONE = "Pacific/Auckland";
+export const DEFAULT_COUNTRY = "NZ";
 
 // Aryeo's timeslot endpoint accepts ONE date per call. We loop to support a
 // range; this caps how many upstream requests a single tool call can make.
